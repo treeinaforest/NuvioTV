@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.player
 
+import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,16 +25,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import com.nuvio.tv.core.player.SubtitleFontStore
 import com.nuvio.tv.core.player.SubtitleFonts
 import com.nuvio.tv.data.local.SubtitleStyleSettings
@@ -91,6 +96,17 @@ internal fun StyledSubtitleText(
 ) {
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val typeface = rememberSubtitleTypeface(style.fontId)
+    val fontLeadingPx = remember(typeface, style.fontId, textSizePx) {
+        if (typeface != null && SubtitleFonts.isCustom(style.fontId)) {
+            Paint().apply {
+                this.typeface = typeface
+                textSize = textSizePx
+            }.fontMetrics.leading.coerceAtLeast(0f)
+        } else {
+            0f
+        }
+    }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val unit = textSizePx / SUBTITLE_BASE_TEXT_SP
         val paddingX = STYLED_SUBTITLE_PADDING_X * unit
@@ -110,9 +126,13 @@ internal fun StyledSubtitleText(
         val textConstraints = Constraints(maxWidth = maxTextWidth)
         val textAlpha = Color(style.textColor).alpha
         val fillText = text.mapColors { subtitleFileColor(it, style.fileColorBrightness, textAlpha) }
-        val layout = measurer.measure(text = fillText, style = textStyle, constraints = textConstraints)
+        val layout = measurer.measureSubtitleText(fillText, textStyle, textConstraints, fontLeadingPx, density)
         val outlineLayout = if (text.spanStyles.any { it.item.color.isSpecified }) {
-            measurer.measure(text = text.mapColors { Color.Unspecified }, style = textStyle, constraints = textConstraints)
+            measurer.measure(
+                text = text.mapColors { Color.Unspecified },
+                style = layout.layoutInput.style,
+                constraints = textConstraints
+            )
         } else {
             layout
         }
@@ -174,6 +194,41 @@ internal fun StyledSubtitleText(
             )
         }
     }
+}
+
+internal fun TextMeasurer.measureSubtitleText(
+    text: AnnotatedString,
+    style: TextStyle,
+    constraints: Constraints,
+    leadingPx: Float,
+    density: Density
+): TextLayoutResult {
+    val natural = measure(text = text, style = style, constraints = constraints)
+    if (natural.lineCount < 2 || leadingPx <= 0f) return natural
+    // Compose reuses the first line's metrics, so reserve space for all measured ascents and descents.
+    val maxAscent = (0 until natural.lineCount).maxOf { natural.getLineBaseline(it) - natural.getLineTop(it) }
+    val maxDescent = (0 until natural.lineCount).maxOf { natural.getLineBottom(it) - natural.getLineBaseline(it) }
+    val firstAscent = natural.getLineBaseline(0) - natural.getLineTop(0)
+    val firstDescent = natural.getLineBottom(0) - natural.getLineBaseline(0)
+    val lineHeight = maxAscent + maxDescent + leadingPx
+    val topRatio = ((maxAscent - firstAscent + leadingPx / 2f) /
+        (lineHeight - firstAscent - firstDescent)).coerceIn(0f, 1f)
+    return measure(
+        text = text,
+        style = style.copy(
+            lineHeight = with(density) { lineHeight.toSp() },
+            lineHeightStyle = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment(topRatio),
+                trim = if (maxDescent > firstDescent) {
+                    LineHeightStyle.Trim.FirstLineTop
+                } else {
+                    LineHeightStyle.Trim.Both
+                },
+                mode = LineHeightStyle.Mode.Minimum
+            )
+        ),
+        constraints = constraints
+    )
 }
 
 internal fun subtitleFileColor(color: Color, brightness: Float, textAlpha: Float): Color =
